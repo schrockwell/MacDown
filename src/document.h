@@ -67,16 +67,25 @@ Boolean DocRevert(DocState *doc);
    (Find, Preferences, Browser) is in front of it. NULL if none. */
 DocState *DocFrontmost(void);
 
-/* Edit > Find. DocFindNext selects the next match after the selection,
-   wrapping to the top; false if there's none. DocReplaceSelection
-   replaces the selection only if it is a match (one undo step).
-   DocReplaceAll returns the number replaced, or -1 if the result
-   wouldn't fit in TextEdit's 32K. */
-Boolean DocFindNext(DocState *doc, ConstStr255Param pat, Boolean matchCase);
+/* Edit > Find. `flags` is any of these added together. Whole word: a
+   match can't be part of a longer word. Backward (DocFindNext only):
+   search towards the top. */
+enum {
+    kFindMatchCase = 1,
+    kFindWholeWord = 2,
+    kFindBackward  = 4
+};
+
+/* DocFindNext selects the next match after the selection (or the one
+   before it), wrapping round; false if there's none.
+   DocReplaceSelection replaces the selection only if it is a match (one
+   undo step). DocReplaceAll returns the number replaced, or -1 if the
+   result wouldn't fit in TextEdit's 32K. */
+Boolean DocFindNext(DocState *doc, ConstStr255Param pat, short flags);
 Boolean DocReplaceSelection(DocState *doc, ConstStr255Param pat,
-                            ConstStr255Param repl, Boolean matchCase);
+                            ConstStr255Param repl, short flags);
 long    DocReplaceAll(DocState *doc, ConstStr255Param pat,
-                      ConstStr255Param repl, Boolean matchCase);
+                      ConstStr255Param repl, short flags);
 
 /* Format > Mac/Unix/Windows: the line endings this document is saved
    with. Marks it dirty; undoable. */

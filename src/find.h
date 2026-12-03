@@ -10,10 +10,17 @@
    single-line one. */
 void FindShowWindow(void);
 
-/* Edit > Find Again / Replace & Find Again, from anywhere. Beep if
-   there's nothing to find. */
+/* Edit > Find Again / Find Previous / Replace & Find Again, from
+   anywhere. Beep if there's nothing to find. */
 void FindAgain(void);
+void FindPrevious(void);
 void FindReplaceAndFindAgain(void);
+
+/* Edit > Use Selection for Find: search for the front document's
+   selection without opening the Find window. Only a short, single-line
+   selection can be used. */
+Boolean FindCanUseSelection(void);
+void    FindUseSelection(void);
 
 /* True once something has been searched for (enables Find Again). */
 Boolean FindHasPattern(void);

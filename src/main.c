@@ -57,8 +57,10 @@
 #define kEditDuplicate 9
 #define kEditFind 11
 #define kEditFindAgain 12
-#define kEditReplaceFind 13
-#define kEditPreferences 15
+#define kEditFindPrevious 13
+#define kEditReplaceFind 14
+#define kEditUseSelection 15
+#define kEditPreferences 17
 
 #define kPrefsDLOG 133
 /* DITL 133 items. The pop-ups are user items drawn and tracked here
@@ -876,6 +878,16 @@ static void HandleKey(EventRecord *ev)
         return;
     }
 
+    /* Cmd-Shift-G is Find Previous. A menu key equivalent can't include
+       Shift (MenuKey would take this for Find Again), so the item has
+       none and the key is caught here. */
+    if (cmd && shift && (c == 'g' || c == 'G'))
+    {
+        if (FindHasPattern() && DocFrontmost() != NULL)
+            FindPrevious();
+        return;
+    }
+
     if (cmd && (c == 'w' || c == 'W') && PrefsWindowIsFront())
     {
         PrefsWindowClose();
@@ -1445,6 +1457,8 @@ static void DrawShortcutsContent(WindowPtr w)
     DrawShortcutRow(y, "\pMove Line", "\pOption + Up / Down");
     y += 16;
     DrawShortcutRow(y, "\pText Selection", "\pHold Shift");
+    y += 16;
+    DrawShortcutRow(y, "\pFind Previous", "\pCommand + Shift + G");
 }
 
 /* Show a plain-bordered window and pump events until any mouse/key
@@ -1580,13 +1594,19 @@ static void AdjustMenus(void)
         if (FindHasPattern() && DocFrontmost() != NULL)
         {
             EnableItem(edit, kEditFindAgain);
+            EnableItem(edit, kEditFindPrevious);
             EnableItem(edit, kEditReplaceFind);
         }
         else
         {
             DisableItem(edit, kEditFindAgain);
+            DisableItem(edit, kEditFindPrevious);
             DisableItem(edit, kEditReplaceFind);
         }
+        if (FindCanUseSelection())
+            EnableItem(edit, kEditUseSelection);
+        else
+            DisableItem(edit, kEditUseSelection);
     }
 
     /* Check the front document's line endings; nothing to check (or
@@ -1676,9 +1696,19 @@ static void HandleMenu(long mResult)
             FindAgain();
             break;
         }
+        if (item == kEditFindPrevious)
+        {
+            FindPrevious();
+            break;
+        }
         if (item == kEditReplaceFind)
         {
             FindReplaceAndFindAgain();
+            break;
+        }
+        if (item == kEditUseSelection)
+        {
+            FindUseSelection();
             break;
         }
         if (FindWindowIsFront())

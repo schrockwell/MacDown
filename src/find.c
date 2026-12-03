@@ -21,6 +21,7 @@
 #define kMatchCaseBox   8
 #define kStatusText     9
 #define kDefaultOutline 10
+#define kWholeWordBox   11
 
 static DialogPtr gFindDlg = NULL;
 static UserItemUPP gOutlineUPP = NULL;
@@ -29,6 +30,12 @@ static UserItemUPP gOutlineUPP = NULL;
 static Str255  gFindStr;          /* empty */
 static Str255  gReplStr;
 static Boolean gMatchCase = false;
+static Boolean gWholeWord = false;
+
+static short FindFlags(void)
+{
+    return (gMatchCase ? kFindMatchCase : 0) | (gWholeWord ? kFindWholeWord : 0);
+}
 
 static void GetItemHandle(short item, Handle *h, Rect *r)
 {
@@ -57,6 +64,8 @@ static void ReadFields(void)
     GetDialogItemText(h, gReplStr);
     GetItemHandle(kMatchCaseBox, &h, &r);
     gMatchCase = GetControlValue((ControlHandle)h) != 0;
+    GetItemHandle(kWholeWordBox, &h, &r);
+    gWholeWord = GetControlValue((ControlHandle)h) != 0;
 }
 
 /* Default-button outline around Find (System 6 has no
@@ -96,11 +105,12 @@ static void ShowDoc(DocState *doc)
         SelectWindow(doc->window);
 }
 
-static void DoFind(void)
+static void DoFind(Boolean backward)
 {
     DocState *doc = DocFrontmost();
     if (doc == NULL || gFindStr[0] == 0) { SysBeep(1); return; }
-    if (DocFindNext(doc, gFindStr, gMatchCase)) {
+    if (DocFindNext(doc, gFindStr,
+                    FindFlags() | (backward ? kFindBackward : 0))) {
         SetStatus("\p");
         ShowDoc(doc);
     } else {
@@ -113,8 +123,8 @@ static void DoReplace(void)
 {
     DocState *doc = DocFrontmost();
     if (doc == NULL || gFindStr[0] == 0) { SysBeep(1); return; }
-    (void) DocReplaceSelection(doc, gFindStr, gReplStr, gMatchCase);
-    DoFind();
+    (void) DocReplaceSelection(doc, gFindStr, gReplStr, FindFlags());
+    DoFind(false);
 }
 
 static void DoReplaceAll(void)
@@ -123,7 +133,7 @@ static void DoReplaceAll(void)
     long n;
     Str255 msg;
     if (doc == NULL || gFindStr[0] == 0) { SysBeep(1); return; }
-    n = DocReplaceAll(doc, gFindStr, gReplStr, gMatchCase);
+    n = DocReplaceAll(doc, gFindStr, gReplStr, FindFlags());
     if (n < 0) {
         SetStatus("\pToo long to fit.");
         SysBeep(1);
@@ -139,6 +149,37 @@ static void DoReplaceAll(void)
         }
         SetStatus(msg);
     }
+}
+
+/* If the front document's selection is a short, single-line one, make
+   it the text to find (when `use`) and return true. */
+static Boolean SelectionForFind(Boolean use)
+{
+    DocState *doc = DocFrontmost();
+    short s0, s1, i;
+    CharsHandle ch;
+
+    if (doc == NULL)
+        return false;
+    s0 = (**doc->te).selStart;
+    s1 = (**doc->te).selEnd;
+    if (s1 <= s0 || s1 - s0 > 255)
+        return false;
+    ch = TEGetText(doc->te);
+    for (i = s0; i < s1; i++)
+        if ((*ch)[i] == '\r')
+            return false;
+    if (use) {
+        gFindStr[0] = (unsigned char)(s1 - s0);
+        BlockMoveData(*ch + s0, gFindStr + 1, s1 - s0);
+        if (gFindDlg != NULL) {
+            Handle h;
+            Rect r;
+            GetItemHandle(kFindText, &h, &r);
+            SetDialogItemText(h, gFindStr);
+        }
+    }
+    return true;
 }
 
 /* ---- public ---- */
@@ -168,30 +209,12 @@ void FindWindowClose(void)
 
 void FindShowWindow(void)
 {
-    DocState *doc = DocFrontmost();
     Handle h;
     Rect r;
     short type;
 
     /* Seed with a short single-line selection, like most Mac editors. */
-    if (doc != NULL) {
-        short s0 = (**doc->te).selStart, s1 = (**doc->te).selEnd;
-        if (s1 > s0 && s1 - s0 <= 255) {
-            CharsHandle ch = TEGetText(doc->te);
-            Boolean oneLine = true;
-            short i;
-            for (i = s0; i < s1; i++)
-                if ((*ch)[i] == '\r') { oneLine = false; break; }
-            if (oneLine) {
-                gFindStr[0] = (unsigned char)(s1 - s0);
-                BlockMoveData(*ch + s0, gFindStr + 1, s1 - s0);
-                if (gFindDlg != NULL) {
-                    GetItemHandle(kFindText, &h, &r);
-                    SetDialogItemText(h, gFindStr);
-                }
-            }
-        }
-    }
+    (void)SelectionForFind(true);
 
     if (gFindDlg == NULL) {
         gFindDlg = GetNewDialog(kFindDLOG, NULL, (WindowPtr)-1L);
@@ -202,6 +225,8 @@ void FindShowWindow(void)
         SetDialogItemText(h, gReplStr);
         GetItemHandle(kMatchCaseBox, &h, &r);
         SetControlValue((ControlHandle)h, gMatchCase ? 1 : 0);
+        GetItemHandle(kWholeWordBox, &h, &r);
+        SetControlValue((ControlHandle)h, gWholeWord ? 1 : 0);
         if (gOutlineUPP == NULL)
             gOutlineUPP = NewUserItemProc(DrawOutline);
         GetDialogItem(gFindDlg, kDefaultOutline, &type, &h, &r);
@@ -217,7 +242,25 @@ void FindAgain(void)
 {
     ReadFields();
     if (gFindStr[0] == 0) { FindShowWindow(); return; }
-    DoFind();
+    DoFind(false);
+}
+
+void FindPrevious(void)
+{
+    ReadFields();
+    if (gFindStr[0] == 0) { FindShowWindow(); return; }
+    DoFind(true);
+}
+
+Boolean FindCanUseSelection(void)
+{
+    return SelectionForFind(false);
+}
+
+void FindUseSelection(void)
+{
+    if (!SelectionForFind(true))
+        SysBeep(1);
 }
 
 void FindReplaceAndFindAgain(void)
@@ -260,7 +303,7 @@ Boolean FindHandleEvent(EventRecord *ev)
         if (c == '\r' || c == 0x03) {           /* Return / Enter = Find */
             FlashButton(kFindBtn);
             ReadFields();
-            DoFind();
+            DoFind((ev->modifiers & shiftKey) != 0);   /* Shift: previous */
             return true;
         }
         if (c == 0x1B) {                         /* Esc closes */
@@ -275,7 +318,7 @@ Boolean FindHandleEvent(EventRecord *ev)
         switch (item) {
         case kFindBtn:
             ReadFields();
-            DoFind();
+            DoFind(false);
             break;
         case kReplaceBtn:
             ReadFields();
@@ -285,10 +328,11 @@ Boolean FindHandleEvent(EventRecord *ev)
             ReadFields();
             DoReplaceAll();
             break;
-        case kMatchCaseBox: {
+        case kMatchCaseBox:
+        case kWholeWordBox: {
             Handle h;
             Rect r;
-            GetItemHandle(kMatchCaseBox, &h, &r);
+            GetItemHandle(item, &h, &r);
             SetControlValue((ControlHandle)h, 1 - GetControlValue((ControlHandle)h));
             ReadFields();
             break;

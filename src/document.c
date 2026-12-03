@@ -2872,53 +2872,83 @@ static void InitFold(void)
     gFoldReady = true;
 }
 
-static Boolean MatchAt(const unsigned char *text, const unsigned char *pat,
-                       short n, Boolean matchCase)
+/* Does `pat` match the `len`-byte text at offset i? The caller makes
+   sure it fits (0 <= i <= len - pat[0]). */
+static Boolean MatchAt(const unsigned char *text, short len, short i,
+                       ConstStr255Param pat, short flags)
 {
-    short k;
-    if (matchCase)
+    short n = pat[0], k;
+    const unsigned char *t = text + i, *p = pat + 1;
+
+    if (flags & kFindMatchCase)
     {
         for (k = 0; k < n; k++)
-            if (text[k] != pat[k]) return false;
+            if (t[k] != p[k]) return false;
     }
     else
     {
         for (k = 0; k < n; k++)
-            if (gFold[text[k]] != gFold[pat[k]]) return false;
+            if (gFold[t[k]] != gFold[p[k]]) return false;
+    }
+    if (flags & kFindWholeWord)
+    {
+        /* Only an end of the match that is a word character has to sit
+           on a word boundary, so "*foo" is still found in "a*foo". */
+        if (i > 0 && IsWordCharDoc((char)t[0])
+            && IsWordCharDoc((char)t[-1]))
+            return false;
+        if (i + n < len && IsWordCharDoc((char)t[n - 1])
+            && IsWordCharDoc((char)t[n]))
+            return false;
     }
     return true;
 }
 
-/* Offset of the next match at or after `from`, wrapping to the top;
-   -1 if none. */
-static short FindFrom(TEHandle te, ConstStr255Param pat, Boolean matchCase,
+/* Offset of the next match at or after `from`, wrapping to the top; or,
+   searching backward, of the last match that starts before `from`,
+   wrapping to the bottom. -1 if none. */
+static short FindFrom(TEHandle te, ConstStr255Param pat, short flags,
                       short from)
 {
-    short n = pat[0], len = (**te).teLength, i, found = -1;
+    short n = pat[0], len = (**te).teLength, i, last, found = -1;
     CharsHandle ch;
     const unsigned char *text;
 
     if (!gFoldReady) InitFold();
     if (n == 0 || n > len)
         return -1;
+    last = len - n;   /* last offset a match can start at */
     ch = TEGetText(te);
     HLock((Handle)ch);
     text = (const unsigned char *)*ch;
-    for (i = from; i <= len - n; i++)
-        if (MatchAt(text + i, pat + 1, n, matchCase)) { found = i; break; }
-    if (found < 0)
-        for (i = 0; i < from && i <= len - n; i++)
-            if (MatchAt(text + i, pat + 1, n, matchCase)) { found = i; break; }
+    if (flags & kFindBackward)
+    {
+        for (i = (from - 1 < last) ? from - 1 : last; i >= 0; i--)
+            if (MatchAt(text, len, i, pat, flags)) { found = i; break; }
+        if (found < 0)
+            for (i = last; i >= from && i >= 0; i--)
+                if (MatchAt(text, len, i, pat, flags)) { found = i; break; }
+    }
+    else
+    {
+        for (i = from; i <= last; i++)
+            if (MatchAt(text, len, i, pat, flags)) { found = i; break; }
+        if (found < 0)
+            for (i = 0; i < from && i <= last; i++)
+                if (MatchAt(text, len, i, pat, flags)) { found = i; break; }
+    }
     HUnlock((Handle)ch);
     return found;
 }
 
-Boolean DocFindNext(DocState *doc, ConstStr255Param pat, Boolean matchCase)
+Boolean DocFindNext(DocState *doc, ConstStr255Param pat, short flags)
 {
     short at;
     if (doc == NULL)
         return false;
-    at = FindFrom(doc->te, pat, matchCase, (**doc->te).selEnd);
+    at = FindFrom(doc->te, pat, flags,
+                  (flags & kFindBackward) ? (**doc->te).selStart
+                                          : (**doc->te).selEnd);
     if (at < 0)
         return false;
     DocBreakTypingRun(doc);
@@ -2930,7 +2960,7 @@ Boolean DocFindNext(DocState *doc, ConstStr255Param pat, Boolean matchCase)
 }
 
 static Boolean SelectionMatches(DocState *doc, ConstStr255Param pat,
-                                Boolean matchCase)
+                                short flags)
 {
     short s0 = (**doc->te).selStart, s1 = (**doc->te).selEnd;
     CharsHandle ch;
@@ -2940,18 +2970,19 @@ static Boolean SelectionMatches(DocState *doc, ConstStr255Param pat,
         return false;
     ch = TEGetText(doc->te);
     HLock((Handle)ch);
-    ok = MatchAt((const unsigned char *)*ch + s0, pat + 1, pat[0], matchCase);
+    ok = MatchAt((const unsigned char *)*ch, (**doc->te).teLength, s0,
+                 pat, flags);
     HUnlock((Handle)ch);
     return ok;
 }
 
 Boolean DocReplaceSelection(DocState *doc, ConstStr255Param pat,
-                            ConstStr255Param repl, Boolean matchCase)
+                            ConstStr255Param repl, short flags)
 {
     short s0, ls, le, dummy, end;
     ClipSuppress cs;
 
-    if (doc == NULL || !SelectionMatches(doc, pat, matchCase))
+    if (doc == NULL || !SelectionMatches(doc, pat, flags))
         return false;
     if ((long)(**doc->te).teLength - pat[0] + repl[0] > kMdMaxFileBytes)
     {
@@ -2974,7 +3005,7 @@ Boolean DocReplaceSelection(DocState *doc, ConstStr255Param pat,
 }
 
 long DocReplaceAll(DocState *doc, ConstStr255Param pat,
-                   ConstStr255Param repl, Boolean matchCase)
+                   ConstStr255Param repl, short flags)
 {
     TEHandle te;
     CharsHandle ch;
@@ -2997,7 +3028,7 @@ long DocReplaceAll(DocState *doc, ConstStr255Param pat,
     text = (const unsigned char *)*ch;
     for (i = 0; i <= len - n; )
     {
-        if (MatchAt(text + i, pat + 1, n, matchCase)) { count++; i += n; }
+        if (MatchAt(text, len, i, pat, flags)) { count++; i += n; }
         else i++;
     }
     HUnlock((Handle)ch);
@@ -3016,7 +3047,7 @@ long DocReplaceAll(DocState *doc, ConstStr255Param pat,
     text = (const unsigned char *)*ch;
     for (i = 0; i < len; )
     {
-        if (i <= len - n && MatchAt(text + i, pat + 1, n, matchCase))
+        if (i <= len - n && MatchAt(text, len, i, pat, flags))
         {
             BlockMoveData(repl + 1, o, r);
             o += r;

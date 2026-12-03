@@ -74,7 +74,10 @@ resource 'MENU' (130, "Edit") {
         "-",                          noIcon, noKey,  noMark, plain;
         "Find\0xC9",                  noIcon, "F",    noMark, plain;
         "Find Again",                 noIcon, "G",    noMark, plain;
+        /* Cmd-Shift-G, handled in HandleKey (src/main.c). */
+        "Find Previous",              noIcon, noKey,  noMark, plain;
         "Replace & Find Again",       noIcon, "=",    noMark, plain;
+        "Use Selection for Find",     noIcon, "E",    noMark, plain;
         "-",                          noIcon, noKey,  noMark, plain;
         "Preferences\0xC9",            noIcon, ",",    noMark, plain;
     }
@@ -163,7 +166,7 @@ resource 'WIND' (129, "About") {
 };
 
 resource 'WIND' (130, "Shortcuts") {
-    { 60, 60, 215, 420 },
+    { 60, 60, 231, 420 },
     dBoxProc,
     visible,
     noGoAway,
@@ -386,7 +389,7 @@ resource 'DITL' (134, "Revert") {
 /* ---- Edit > Find (modeless). Item numbers are used by src/find.c. ---- */
 
 resource 'DLOG' (135, "Find") {
-    { 50, 60, 178, 420 },
+    { 50, 60, 196, 420 },
     noGrowDocProc,
     invisible,
     goAway,
@@ -398,11 +401,11 @@ resource 'DLOG' (135, "Find") {
 
 resource 'DITL' (135, "Find") {
     {
-        /* 1 */ { 96, 276, 116, 346 },
+        /* 1 */ { 114, 276, 134, 346 },
         Button { enabled, "Find" };
-        /* 2 */ { 96, 190, 116, 264 },
+        /* 2 */ { 114, 190, 134, 264 },
         Button { enabled, "Replace" };
-        /* 3 */ { 96, 86, 116, 178 },
+        /* 3 */ { 114, 86, 134, 178 },
         Button { enabled, "Replace All" };
         /* 4 */ { 13, 12, 29, 74 },
         StaticText { disabled, "Find:" };
@@ -412,14 +415,16 @@ resource 'DITL' (135, "Find") {
         StaticText { disabled, "Replace:" };
         /* 7 */ { 41, 82, 57, 344 },
         EditText { enabled, "" };
-        /* 8 */ { 66, 80, 84, 190 },
+        /* 8 */ { 64, 80, 82, 190 },
         CheckBox { enabled, "Match case" };
         /* 9: status ("Not found.", "3 replacements.") */
-        { 67, 196, 83, 346 },
+        { 65, 196, 81, 346 },
         StaticText { disabled, "" };
         /* 10: default-button outline around Find */
-        { 92, 272, 120, 350 },
+        { 110, 272, 138, 350 },
         UserItem { disabled };
+        /* 11 */ { 84, 80, 102, 190 },
+        CheckBox { enabled, "Whole word" };
     }
 };
 
