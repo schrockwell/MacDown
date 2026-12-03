@@ -14,6 +14,9 @@ Precompiled packages in various formats are available from [the releases page](h
 
 - Markdown-aware editing of headings, bold/italic, lists, blockquote, etc
 - Auto todo list toggle for GitHub-style tasks like `- [ ] todo`
+- Headings menu for jumping between sections
+- Find and replace, with whole-word matching
+- Ten levels of undo and redo
 - Multi-document support
 - Integrated file browser for easy navigation between files
 - Modern keyboard shortcuts for text and window manipulation

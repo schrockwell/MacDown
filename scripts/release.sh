@@ -133,6 +133,9 @@ System requirements
 Features
   - Markdown-aware styling: headers, bold/italic, lists, task lists,
     horizontal rules
+  - Headings menu to jump between sections
+  - Find and Replace, with whole-word matching and Find Previous
+  - Ten levels of Undo, and Redo
   - Multi-document with a Windows menu
   - List auto-continuation; Cmd-L to toggle task checkboxes
   - Cmd-D duplicates the current line; Cmd-[/Cmd-] outdent/indent
@@ -140,7 +143,7 @@ Features
   - Preserves CR / LF / CRLF line endings
 
 Built with the Retro68 cross-compiler. Source:
-  https://github.com/rockwellschrock/VibeRetro68
+  https://github.com/schrockwell/MacDown
 EOF
 
 echo "==> Zipping $NAME.zip"
