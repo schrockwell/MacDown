@@ -108,6 +108,12 @@ void RebuildWindowsMenu(void);
 void DocSelectFromMenu(short menuItem); /* 1-based into dynamic doc items */
 void DocCycleWindow(void);              /* send front to back, next comes forward */
 
+/* Headings menu: one item per heading in the frontmost document.
+   RebuildHeadingsMenu fills it in (call before MenuSelect);
+   DocGoToHeading handles a pick (1-based item number). */
+void RebuildHeadingsMenu(void);
+void DocGoToHeading(short menuItem);
+
 /* Window plumbing — operate on a given doc. */
 void DocResize(DocState *doc);
 void DocUpdate(DocState *doc);

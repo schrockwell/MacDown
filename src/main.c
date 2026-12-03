@@ -30,6 +30,7 @@
 #define kFormatMenuID 131
 #define kWindowsMenuID 132
 #define kLineMenuID 133
+#define kHeadingsMenuID 135
 
 #define kWindowsMenuBrowser 1
 #define kWindowsMenuNext 2
@@ -668,6 +669,7 @@ static void HandleMouse(EventRecord *ev)
     {
     case inMenuBar:
         AdjustMenus();
+        RebuildHeadingsMenu();
         HandleMenu(MenuSelect(ev->where));
         break;
     case inSysWindow:
@@ -1839,6 +1841,10 @@ static void HandleMenu(long mResult)
 
     case kRecentMenuID:
         DocOpenRecent(item);
+        break;
+
+    case kHeadingsMenuID:
+        DocGoToHeading(item);
         break;
 
     case kWindowsMenuID:

@@ -55,6 +55,7 @@ static Boolean gHaveNextBounds = false;
 #define kRecentMenuID 134
 #define kWindowsMenuID 132
 #define kWindowsMenuStaticItems 3 /* Next, Browser, separator */
+#define kHeadingsMenuID 135
 
 DocState *gDocs = NULL;
 
@@ -1359,6 +1360,219 @@ void DocCycleWindow(void)
     if (target != NULL && target != front)
         SelectWindow(target);
     RebuildWindowsMenu();
+}
+
+/* ---- Headings menu ----
+
+   One item per heading in the frontmost document, indented by level,
+   with a check mark on the section the caret is in. Picking one puts
+   the caret on that line and scrolls it to the top of the window.
+   Rebuilt each time the menu bar is clicked. */
+
+#define kMaxHeadings     100
+#define kHeadingTitleMax 48   /* longer titles end in an ellipsis */
+
+static short     gHeadingOffs[kMaxHeadings];   /* line start of each */
+static char      gHeadingLevel[kMaxHeadings];  /* 1..6 */
+static short     gHeadingCount = 0;
+static DocState *gHeadingDoc = NULL;
+
+/* ``` or ~~~ opening or closing a fenced code block: returns the fence
+   character, or 0. */
+static char FenceChar(const char *line, short len)
+{
+    short i = 0;
+    while (i < len && i < 3 && line[i] == ' ')
+        i++;
+    if (i + 3 <= len && (line[i] == '`' || line[i] == '~')
+        && line[i + 1] == line[i] && line[i + 2] == line[i])
+        return line[i];
+    return 0;
+}
+
+/* The title inside a heading line: past the #s, and without trailing
+   spaces or a closing run of #s ("## Title ##"). */
+static void HeadingTitleBounds(const char *line, short len,
+                               short *outStart, short *outEnd)
+{
+    short s = 0, e = len, t;
+    while (s < len && line[s] == ' ')
+        s++;
+    while (s < len && line[s] == '#')
+        s++;
+    while (s < len && (line[s] == ' ' || line[s] == '\t'))
+        s++;
+    while (e > s && (line[e - 1] == ' ' || line[e - 1] == '\t'))
+        e--;
+    t = e;
+    while (t > s && line[t - 1] == '#')
+        t--;
+    if (t < e && (t == s || line[t - 1] == ' '))
+    {
+        e = t;
+        while (e > s && line[e - 1] == ' ')
+            e--;
+    }
+    *outStart = s;
+    *outEnd = e;
+}
+
+/* Fill gHeadingOffs / gHeadingLevel from the document. Lines inside a
+   fenced code block aren't headings (a "# comment" in a shell snippet),
+   and neither is a heading with no title. */
+static void CollectHeadings(DocState *doc)
+{
+    TEHandle te = doc->te;
+    short len = (**te).teLength, ls = 0;
+    CharsHandle ch = TEGetText(te);
+    const char *text;
+    char fence = 0;
+
+    gHeadingCount = 0;
+    HLock((Handle)ch);
+    text = *ch;
+    while (ls < len && gHeadingCount < kMaxHeadings)
+    {
+        short le = ls;
+        char f;
+        while (le < len && text[le] != '\r')
+            le++;
+        f = FenceChar(text + ls, le - ls);
+        if (f != 0)
+        {
+            if (fence == 0)
+                fence = f;
+            else if (f == fence)
+                fence = 0;
+        }
+        else if (fence == 0)
+        {
+            MdLineKind kind = MdClassifyLine(text + ls, le - ls);
+            if (kind >= kLine_H1 && kind <= kLine_H6)
+            {
+                short s, e;
+                HeadingTitleBounds(text + ls, le - ls, &s, &e);
+                if (e > s)
+                {
+                    gHeadingOffs[gHeadingCount] = ls;
+                    gHeadingLevel[gHeadingCount] = (char)(kind - kLine_H1 + 1);
+                    gHeadingCount++;
+                }
+            }
+        }
+        ls = le + 1;
+    }
+    HUnlock((Handle)ch);
+}
+
+void RebuildHeadingsMenu(void)
+{
+    MenuHandle m = GetMenuHandle(kHeadingsMenuID);
+    DocState *doc = DocFrontmost();
+    short i, n, minLevel = 6, current = -1, caret, teLen;
+
+    if (m == NULL)
+        return;
+    for (n = CountMItems(m); n > 0; n--)
+        DeleteMenuItem(m, n);
+
+    gHeadingDoc = doc;
+    gHeadingCount = 0;
+    if (doc != NULL)
+        CollectHeadings(doc);
+    if (gHeadingCount == 0)
+    {
+        AppendMenu(m, "\pNo Headings");
+        DisableItem(m, 1);
+        return;
+    }
+    EnableItem(m, 1);
+
+    caret = (**doc->te).selStart;
+    teLen = (**doc->te).teLength;
+    for (i = 0; i < gHeadingCount; i++)
+    {
+        if (gHeadingLevel[i] < minLevel)
+            minLevel = gHeadingLevel[i];
+        if (gHeadingOffs[i] <= caret)
+            current = i;
+    }
+
+    for (i = 0; i < gHeadingCount; i++)
+    {
+        Str255 item;
+        /* Fetched each time round: adding a menu item can move memory. */
+        const char *text = *TEGetText(doc->te);
+        short ls = gHeadingOffs[i], le = ls, s, e, k;
+        short indent = 2 * (gHeadingLevel[i] - minLevel);
+
+        while (le < teLen && text[le] != '\r')
+            le++;
+        HeadingTitleBounds(text + ls, le - ls, &s, &e);
+
+        n = 0;
+        for (k = 0; k < indent; k++)
+            item[++n] = ' ';
+        /* An item whose text starts with "-" would draw as a divider. */
+        if (indent == 0 && text[ls + s] == '-')
+            item[++n] = ' ';
+        for (k = s; k < e && k - s < kHeadingTitleMax; k++)
+        {
+            unsigned char c = (unsigned char)text[ls + k];
+            item[++n] = (c < 0x20) ? ' ' : c;
+        }
+        if (k < e)
+            item[++n] = 0xC9;   /* ellipsis */
+        item[0] = (unsigned char)n;
+
+        /* Set the text separately so AppendMenu doesn't read ( ; ^ ! <
+           and / in a title as item syntax. */
+        AppendMenu(m, "\px");
+        SetMenuItemText(m, i + 1, item);
+        if (i == current)
+            SetItemMark(m, i + 1, (short)checkMark);
+    }
+}
+
+void DocGoToHeading(short menuItem)
+{
+    DocState *doc = gHeadingDoc;
+    short idx = menuItem - 1, off, lh;
+    long want, maxScroll, cur;
+    Rect viewR;
+    GrafPtr savedPort;
+
+    if (doc == NULL || doc != DocFrontmost()
+        || idx < 0 || idx >= gHeadingCount)
+        return;
+    off = gHeadingOffs[idx];
+    if (off > (**doc->te).teLength)
+        return;
+
+    /* The document may be behind the Find or Preferences window. */
+    if (FrontWindow() != doc->window)
+        SelectWindow(doc->window);
+
+    GetPort(&savedPort);
+    SetPort(doc->window);
+    DocBreakTypingRun(doc);
+    TESetSelect(off, off, doc->te);
+    doc->selAnchor = off;
+
+    /* Heading at the top of the window, or as near as the text allows. */
+    lh = LineHeight(doc->te);
+    viewR = (**doc->te).viewRect;
+    want = (long)LineIndexForOffset(doc, off) * lh;
+    maxScroll = (long)(**doc->te).nLines * lh - (viewR.bottom - viewR.top);
+    if (want > maxScroll)
+        want = maxScroll;
+    if (want < 0)
+        want = 0;
+    cur = (long)viewR.top - (long)(**doc->te).destRect.top;
+    if (want != cur)
+        TEScroll(0, (short)(cur - want), doc->te);
+    DocAdjustScrollbar(doc);
+    SetPort(savedPort);
 }
 
 /* ---- dirty tracking ---- */

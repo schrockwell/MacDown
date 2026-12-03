@@ -23,7 +23,7 @@ resource 'WIND' (128, "MacDown") {
 /* ---- Menu bar ---- */
 
 resource 'MBAR' (128) {
-    { 128, 129, 130, 131, 133, 132 }
+    { 128, 129, 130, 131, 133, 135, 132 }
 };
 
 resource 'MENU' (128, "Apple") {
@@ -114,6 +114,16 @@ resource 'MENU' (133, "Line") {
         "-",                          noIcon, noKey,  noMark, plain;
         "Indent",                     noIcon, "]",    noMark, plain;
         "Outdent",                    noIcon, "[",    noMark, plain;
+    }
+};
+
+/* Filled in by RebuildHeadingsMenu() in src/document.c each time the
+   menu bar is clicked: one item per heading in the front document. */
+resource 'MENU' (135, "Headings") {
+    135, textMenuProc, allEnabled, enabled,
+    "Headings",
+    {
+        "No Headings",                noIcon, noKey,  noMark, plain;
     }
 };
 
