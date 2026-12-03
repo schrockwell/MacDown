@@ -43,6 +43,7 @@ static Boolean gHaveNextBounds = false;
 
 #define kUndoMenuID 130
 #define kUndoMenuItem 1
+#define kRedoMenuItem 2
 #define kErrRecentMissing 7
 #define kFileMenuID 129
 #define kFileMenuOpenRecent 3
@@ -63,7 +64,7 @@ DocState *gDocs = NULL;
 static pascal void ScrollAction(ControlHandle ctl, short part);
 static void ComputeTERects(WindowPtr w, Rect *destR, Rect *viewR);
 static void ShowError(short stringIndex);
-static void SetUndoMenuEnabled(Boolean on);
+static void SyncUndoMenu(DocState *doc);
 void SyncFileMenuEnables(void);
 static void YieldOnce(void);
 static void ClearDocText(DocState *doc);
@@ -155,17 +156,6 @@ static void YieldOnce(void)
 {
     EventRecord ev;
     EventAvail(0, &ev);
-}
-
-static void SetUndoMenuEnabled(Boolean on)
-{
-    MenuHandle m = GetMenuHandle(kUndoMenuID);
-    if (m == NULL)
-        return;
-    if (on)
-        EnableItem(m, kUndoMenuItem);
-    else
-        DisableItem(m, kUndoMenuItem);
 }
 
 /* Close / Save / Save As require an active document; grey them out
@@ -1169,9 +1159,9 @@ void DocActivate(DocState *doc, Boolean active)
     {
         TEActivate(doc->te);
         ShowControl(doc->vScroll);
-        /* The Undo menu is global but the undo stack is per-doc; sync
-           the menu to the now-frontmost doc. */
-        SetUndoMenuEnabled(doc->canUndo);
+        /* The Undo and Redo items are global but the history is
+           per-doc; sync them to the now-frontmost doc. */
+        SyncUndoMenu(doc);
     }
     else
     {
@@ -2616,49 +2606,223 @@ void DocAdjustCursor(void)
     SetPort(savedPort);
 }
 
-/* ---- Undo (single-level) ----
+/* ---- Undo ----
 
-   One snapshot per doc, of the state *before* the most recent action
-   or typing burst. Cmd-Z restores it; the prior current state then
-   becomes the new snapshot so a second Cmd-Z toggles back (acts as
-   redo). Memory cost is bounded at one TE-worth (~32K max) per doc. */
+   Up to kUndoLevels steps per document. A step is the difference
+   between the text before and after an action or typing burst: where
+   they differ, and the bytes there in each. That is a few bytes for
+   typing, where a copy of the text per step would cost up to 32K.
+
+   Nothing has to report what it changed. undoBase is a copy of the text
+   as of the last time the history was brought up to date; comparing it
+   with the text finds the change. DocBeforeAction / DocBeforeTyping do
+   that before each new action, and Undo and Redo before they start, so
+   the steps always lead back from the text as it is now. That holds
+   even for a change no one announced (the idle-time list renumbering),
+   which becomes part of the step it follows or a step of its own. */
+
+/* Most bytes of old and new text kept in a document's undo steps. Older
+   steps are dropped to stay under it; the newest is kept regardless. */
+#define kUndoMaxBytes (32L * 1024L)
+
+static void SyncUndoMenu(DocState *doc)
+{
+    MenuHandle m = GetMenuHandle(kUndoMenuID);
+    if (m == NULL)
+        return;
+    if (doc->undoCount > 0 || doc->undoArmed)
+        EnableItem(m, kUndoMenuItem);
+    else
+        DisableItem(m, kUndoMenuItem);
+    if (doc->redoCount > 0)
+        EnableItem(m, kRedoMenuItem);
+    else
+        DisableItem(m, kRedoMenuItem);
+}
+
+static void DropOldestStep(UndoStep *stack, short *count)
+{
+    short i;
+    if (*count <= 0)
+        return;
+    if (stack[0].bytes != NULL)
+        DisposeHandle(stack[0].bytes);
+    for (i = 1; i < *count; i++)
+        stack[i - 1] = stack[i];
+    (*count)--;
+}
+
+static void ClearSteps(UndoStep *stack, short *count)
+{
+    while (*count > 0)
+    {
+        (*count)--;
+        if (stack[*count].bytes != NULL)
+            DisposeHandle(stack[*count].bytes);
+    }
+}
+
+static void PushStep(UndoStep *stack, short *count, const UndoStep *step)
+{
+    if (*count == kUndoLevels)
+        DropOldestStep(stack, count);
+    stack[(*count)++] = *step;
+}
+
+/* Bytes a and b have in common at the front, up to max. Both start at
+   an even address (they are handles), so compare a long at a time: this
+   runs over the whole text at the start of every typed word. */
+static long CommonPrefix(const unsigned char *a, const unsigned char *b,
+                         long max)
+{
+    long n = 0;
+    while (n + 4 <= max
+           && *(const unsigned long *)(a + n) == *(const unsigned long *)(b + n))
+        n += 4;
+    while (n < max && a[n] == b[n])
+        n++;
+    return n;
+}
+
+/* Bytes in common at the back; aEnd and bEnd point just past the ends.
+   A 68000 can't read a long at an odd address, so go a long at a time
+   only if the two ends can be brought to even addresses together. */
+static long CommonSuffix(const unsigned char *aEnd, const unsigned char *bEnd,
+                         long max)
+{
+    long n = 0;
+    if ((((unsigned long)aEnd ^ (unsigned long)bEnd) & 1) == 0)
+    {
+        if (((unsigned long)aEnd & 1) && max > 0 && aEnd[-1] == bEnd[-1])
+            n = 1;
+        if ((((unsigned long)aEnd - n) & 1) == 0)
+            while (n + 4 <= max
+                   && *(const unsigned long *)(aEnd - n - 4)
+                      == *(const unsigned long *)(bEnd - n - 4))
+                n += 4;
+    }
+    while (n < max && aEnd[-1 - n] == bEnd[-1 - n])
+        n++;
+    return n;
+}
 
 static Handle SnapshotText(DocState *doc, short *outLen)
 {
     short len = (**doc->te).teLength;
     Handle h = NewHandle(len);
-    CharsHandle ch;
     if (h == NULL)
         return NULL;
     if (len > 0)
-    {
-        HLock(h);
-        ch = TEGetText(doc->te);
-        HLock((Handle)ch);
-        BlockMoveData(*ch, *h, len);
-        HUnlock((Handle)ch);
-        HUnlock(h);
-    }
+        BlockMoveData(*TEGetText(doc->te), *h, len);
     if (outLen)
         *outLen = len;
     return h;
 }
 
+/* Bring the history up to date: if the text (or the line endings) no
+   longer match undoBase, push the difference as a step and empty the
+   redo stack, then make undoBase match again. If memory runs out the
+   history is given up, oldest steps first, rather than left wrong. */
+static void UndoRecord(DocState *doc)
+{
+    TEHandle te = doc->te;
+    long curLen, baseLen, max, pre, suf, oldMid, newMid;
+    const unsigned char *base, *cur;
+
+    if (doc->undoBase == NULL)
+        return;
+    curLen = (**te).teLength;
+    baseLen = doc->undoBaseLen;
+    max = (curLen < baseLen) ? curLen : baseLen;
+    base = (const unsigned char *)*doc->undoBase;
+    cur = (const unsigned char *)*TEGetText(te);
+    pre = CommonPrefix(base, cur, max);
+    suf = CommonSuffix(base + baseLen, cur + curLen, max - pre);
+    oldMid = baseLen - pre - suf;
+    newMid = curLen - pre - suf;
+    if (oldMid == 0 && newMid == 0 && doc->undoLE == doc->leKind)
+        return;
+
+    ClearSteps(doc->redo, &doc->redoCount);
+    {
+        UndoStep step;
+        Boolean ok = true;
+
+        step.bytes = NULL;
+        if (oldMid + newMid > 0)
+        {
+            step.bytes = NewHandle(oldMid + newMid);
+            while (step.bytes == NULL && doc->undoCount > 0)
+            {
+                DropOldestStep(doc->undo, &doc->undoCount);
+                step.bytes = NewHandle(oldMid + newMid);
+            }
+            if (step.bytes != NULL)
+            {
+                /* NewHandle may have moved things: look both up again. */
+                BlockMoveData(*doc->undoBase + pre, *step.bytes, oldMid);
+                BlockMoveData(*TEGetText(te) + pre, *step.bytes + oldMid,
+                              newMid);
+            }
+            else
+                ok = false;   /* this change is lost, and with it the
+                                 way back to anything older (all gone) */
+        }
+        if (ok)
+        {
+            long total = 0;
+            short i;
+            step.at = (short)pre;
+            step.oldLen = (short)oldMid;
+            step.newLen = (short)newMid;
+            step.selStart = doc->undoSelStart;
+            step.selEnd = doc->undoSelEnd;
+            step.oldLE = doc->undoLE;
+            step.newLE = doc->leKind;
+            PushStep(doc->undo, &doc->undoCount, &step);
+            for (i = 0; i < doc->undoCount; i++)
+                total += (long)doc->undo[i].oldLen + doc->undo[i].newLen;
+            while (doc->undoCount > 1 && total > kUndoMaxBytes)
+            {
+                total -= (long)doc->undo[0].oldLen + doc->undo[0].newLen;
+                DropOldestStep(doc->undo, &doc->undoCount);
+            }
+        }
+    }
+
+    SetHandleSize(doc->undoBase, curLen);
+    while (MemError() != noErr && doc->undoCount > 0)
+    {
+        DropOldestStep(doc->undo, &doc->undoCount);
+        SetHandleSize(doc->undoBase, curLen);
+    }
+    if (MemError() != noErr)
+    {
+        DisposeHandle(doc->undoBase);
+        doc->undoBase = NULL;
+        return;
+    }
+    BlockMoveData(*TEGetText(te), *doc->undoBase, curLen);
+    doc->undoBaseLen = (short)curLen;
+    doc->undoLE = doc->leKind;
+}
+
+/* An action is about to change the document. */
 static void SaveUndoSnapshot(DocState *doc)
 {
-    short len;
-    Handle h = SnapshotText(doc, &len);
-    if (h == NULL)
-        return;
-    if (doc->undoText)
-        DisposeHandle(doc->undoText);
-    doc->undoText = h;
-    doc->undoLen = len;
+    UndoRecord(doc);
+    if (doc->undoBase == NULL)
+    {
+        /* First edit, or memory ran out last time: start afresh. */
+        ClearSteps(doc->undo, &doc->undoCount);
+        doc->undoBase = SnapshotText(doc, &doc->undoBaseLen);
+        doc->undoLE = doc->leKind;
+    }
+    ClearSteps(doc->redo, &doc->redoCount);
     doc->undoSelStart = (**doc->te).selStart;
     doc->undoSelEnd = (**doc->te).selEnd;
-    doc->undoLE = doc->leKind;
-    doc->canUndo = true;
-    SetUndoMenuEnabled(true);
+    doc->undoArmed = (doc->undoBase != NULL);
+    SyncUndoMenu(doc);
 }
 
 void DocBeforeAction(DocState *doc)
@@ -2678,75 +2842,74 @@ void DocBreakTypingRun(DocState *doc) { doc->inTypingRun = false; }
 
 void DocClearUndo(DocState *doc)
 {
-    if (doc->undoText)
+    ClearSteps(doc->undo, &doc->undoCount);
+    ClearSteps(doc->redo, &doc->redoCount);
+    if (doc->undoBase)
     {
-        DisposeHandle(doc->undoText);
-        doc->undoText = NULL;
+        DisposeHandle(doc->undoBase);
+        doc->undoBase = NULL;
     }
-    doc->canUndo = false;
+    doc->undoArmed = false;
     doc->inTypingRun = false;
-    SetUndoMenuEnabled(false);
+    SyncUndoMenu(doc);
 }
 
-void DocUndo(DocState *doc)
+/* Undo `step` (or do it again): swap its bytes into undoBase, which
+   matches the text, and give TextEdit the result. False, with nothing
+   changed, if there's no memory for it. */
+static Boolean ApplyStep(DocState *doc, const UndoStep *step, Boolean redo)
 {
-    Handle curText;
-    short curLen;
-    short curSelStart, curSelEnd;
-    LineEndKind curLE;
-    GrafPtr savedPort;
-    RgnHandle savedClip, emptyRgn;
+    short rmLen = redo ? step->oldLen : step->newLen;
+    short insLen = redo ? step->newLen : step->oldLen;
+    long insOff = redo ? step->oldLen : 0;
+    long baseLen = doc->undoBaseLen;
+    long newLen = baseLen - rmLen + insLen;
+    Handle base = doc->undoBase;
+    short selStart, selEnd;
+    ClipSuppress cs;
 
-    if (doc == NULL || !doc->canUndo || doc->undoText == NULL)
+    if (newLen > baseLen)
     {
-        SysBeep(1);
-        return;
+        SetHandleSize(base, newLen);
+        if (MemError() != noErr)
+            return false;
+    }
+    BlockMoveData(*base + step->at + rmLen, *base + step->at + insLen,
+                  baseLen - step->at - rmLen);
+    if (insLen > 0)
+        BlockMoveData(*step->bytes + insOff, *base + step->at, insLen);
+    if (newLen < baseLen)
+        SetHandleSize(base, newLen);
+    doc->undoBaseLen = (short)newLen;
+
+    /* Undo puts the selection back as it was before the change; redo
+       leaves the caret after the text it put back. */
+    if (redo)
+        selStart = selEnd = step->at + step->newLen;
+    else
+    {
+        selStart = step->selStart;
+        selEnd = step->selEnd;
     }
 
-    /* Stash current state so a second Cmd-Z toggles back (redo).
-       If memory is too tight for the snapshot, proceed with the undo
-       anyway — the user just loses the ability to redo. */
-    curText = SnapshotText(doc, &curLen);
-    curSelStart = (**doc->te).selStart;
-    curSelEnd = (**doc->te).selEnd;
-    curLE = doc->leKind;
-
-    GetPort(&savedPort);
-    SetPort(doc->window);
-    savedClip = NewRgn();
-    emptyRgn = NewRgn();
-    GetClip(savedClip);
-    SetClip(emptyRgn);
-
-    HLock(doc->undoText);
-    TESetText(*doc->undoText, doc->undoLen, doc->te);
-    HUnlock(doc->undoText);
-
-    TESetSelect(doc->undoSelStart, doc->undoSelEnd, doc->te);
-    doc->selAnchor = doc->undoSelStart;
-    doc->leKind = doc->undoLE;
-
+    BeginClipSuppress(&cs, doc->window);
+    HLock(base);
+    TESetText(*base, newLen, doc->te);
+    HUnlock(base);
+    TESetSelect(selStart, selEnd, doc->te);
+    doc->selAnchor = selStart;
+    doc->leKind = redo ? step->newLE : step->oldLE;
+    doc->undoLE = doc->leKind;
+    doc->undoSelStart = selStart;
+    doc->undoSelEnd = selEnd;
+    /* The whole text is restyled here; a restyle left over from before
+       would also renumber lists, changing the text behind our back. */
+    doc->dirtyLineStart = doc->dirtyLineEnd = -1;
     MdStyleAll(doc->te, doc->styled);
+    TESelView(doc->te);   /* show where the change was */
+    EndClipSuppress(&cs);
 
-    SetClip(savedClip);
-    DisposeRgn(savedClip);
-    DisposeRgn(emptyRgn);
-
-    DisposeHandle(doc->undoText);
-    if (curText != NULL) {
-        doc->undoText = curText;
-        doc->undoLen = curLen;
-        doc->undoSelStart = curSelStart;
-        doc->undoSelEnd = curSelEnd;
-        doc->undoLE = curLE;
-        doc->canUndo = true;
-    } else {
-        doc->undoText = NULL;
-        doc->canUndo = false;
-        SetUndoMenuEnabled(false);
-    }
     doc->inTypingRun = false;
-
     doc->dirty = true;
     DocUpdateTitle(doc);
     DocAdjustScrollbar(doc);
@@ -2754,13 +2917,72 @@ void DocUndo(DocState *doc)
     /* Wipe the view region so removed glyphs don't leave ghosts; the
        chrome will repaint from the InvalRect-scheduled updateEvt. */
     {
+        GrafPtr savedPort;
         Rect viewR = (**doc->te).viewRect;
+        GetPort(&savedPort);
+        SetPort(doc->window);
         EraseRect(&viewR);
         TEUpdate(&viewR, doc->te);
+        InvalRect(&doc->window->portRect);
+        SetPort(savedPort);
     }
-    SetPort(savedPort);
-    InvalRect(&doc->window->portRect);
+    return true;
 }
+
+static void UndoOrRedo(DocState *doc, Boolean redo)
+{
+    UndoStep *from, *to;
+    short *fromCount, *toCount;
+    UndoStep step;
+
+    if (doc == NULL)
+    {
+        SysBeep(1);
+        return;
+    }
+    /* Whatever has been typed since the last step is the newest one.
+       (Recording it empties the redo stack, so Redo then has nothing.) */
+    UndoRecord(doc);
+    doc->undoArmed = false;
+
+    from = redo ? doc->redo : doc->undo;
+    fromCount = redo ? &doc->redoCount : &doc->undoCount;
+    to = redo ? doc->undo : doc->redo;
+    toCount = redo ? &doc->undoCount : &doc->redoCount;
+
+    if (doc->undoBase == NULL)
+    {
+        ClearSteps(doc->undo, &doc->undoCount);
+        ClearSteps(doc->redo, &doc->redoCount);
+    }
+    if (*fromCount == 0)
+    {
+        SysBeep(1);
+        SyncUndoMenu(doc);
+        return;
+    }
+    step = from[*fromCount - 1];
+    if ((long)step.at + (redo ? step.oldLen : step.newLen) > doc->undoBaseLen)
+    {
+        /* Doesn't fit the text: the history is wrong. Can't happen, but
+           applying it would write outside the text. */
+        DocClearUndo(doc);
+        SysBeep(1);
+        return;
+    }
+    if (!ApplyStep(doc, &step, redo))
+    {
+        SysBeep(1);
+        SyncUndoMenu(doc);
+        return;
+    }
+    (*fromCount)--;
+    PushStep(to, toCount, &step);
+    SyncUndoMenu(doc);
+}
+
+void DocUndo(DocState *doc) { UndoOrRedo(doc, false); }
+void DocRedo(DocState *doc) { UndoOrRedo(doc, true); }
 
 /* ---- File > Revert to Saved ---- */
 

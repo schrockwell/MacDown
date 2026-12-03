@@ -49,18 +49,19 @@
 #define kRecentMenuID 134
 
 #define kEditUndo 1
-#define kEditCut 3
-#define kEditCopy 4
-#define kEditPaste 5
-#define kEditClear 6
-#define kEditSelAll 7
-#define kEditDuplicate 9
-#define kEditFind 11
-#define kEditFindAgain 12
-#define kEditFindPrevious 13
-#define kEditReplaceFind 14
-#define kEditUseSelection 15
-#define kEditPreferences 17
+#define kEditRedo 2
+#define kEditCut 4
+#define kEditCopy 5
+#define kEditPaste 6
+#define kEditClear 7
+#define kEditSelAll 8
+#define kEditDuplicate 10
+#define kEditFind 12
+#define kEditFindAgain 13
+#define kEditFindPrevious 14
+#define kEditReplaceFind 15
+#define kEditUseSelection 16
+#define kEditPreferences 18
 
 #define kPrefsDLOG 133
 /* DITL 133 items. The pop-ups are user items drawn and tracked here
@@ -161,6 +162,7 @@ static void Initialize(void)
     SetMenuBar(menuBar);
     AppendResMenu(GetMenuHandle(kAppleMenuID), 'DRVR');
     DisableItem(GetMenuHandle(kEditMenuID), kEditUndo);
+    DisableItem(GetMenuHandle(kEditMenuID), kEditRedo);
     /* File > Open Recent submenu (hierMenu = -1: not in the menu bar). */
     {
         MenuHandle recent = GetMenu(kRecentMenuID);
@@ -878,6 +880,14 @@ static void HandleKey(EventRecord *ev)
         return;
     }
 
+    /* Cmd-Shift-Z is Redo, caught here for the same reason as
+       Cmd-Shift-G below: MenuKey would take it for Undo. */
+    if (cmd && shift && (c == 'z' || c == 'Z') && doc != NULL)
+    {
+        DocRedo(doc);
+        return;
+    }
+
     /* Cmd-Shift-G is Find Previous. A menu key equivalent can't include
        Shift (MenuKey would take this for Find Again), so the item has
        none and the key is caught here. */
@@ -1459,6 +1469,8 @@ static void DrawShortcutsContent(WindowPtr w)
     DrawShortcutRow(y, "\pText Selection", "\pHold Shift");
     y += 16;
     DrawShortcutRow(y, "\pFind Previous", "\pCommand + Shift + G");
+    y += 16;
+    DrawShortcutRow(y, "\pRedo", "\pCommand + Shift + Z");
 }
 
 /* Show a plain-bordered window and pump events until any mouse/key
@@ -1745,14 +1757,30 @@ static void HandleMenu(long mResult)
             }
             break;
         }
-        if (SystemEdit(item - 1))
-            break;
+        /* A desk accessory in front gets the standard editing commands
+           (Redo isn't one, so the item numbers no longer line up). */
+        {
+            short daCmd = -1;
+            switch (item)
+            {
+            case kEditUndo:  daCmd = undoCmd;  break;
+            case kEditCut:   daCmd = cutCmd;   break;
+            case kEditCopy:  daCmd = copyCmd;  break;
+            case kEditPaste: daCmd = pasteCmd; break;
+            case kEditClear: daCmd = clearCmd; break;
+            }
+            if (daCmd >= 0 && SystemEdit(daCmd))
+                break;
+        }
         if (doc == NULL)
             break;
         switch (item)
         {
         case kEditUndo:
             DocUndo(doc);
+            break;
+        case kEditRedo:
+            DocRedo(doc);
             break;
         case kEditCut:
             DocBeforeAction(doc);

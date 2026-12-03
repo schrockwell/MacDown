@@ -63,6 +63,8 @@ resource 'MENU' (130, "Edit") {
     "Edit",
     {
         "Undo",                       noIcon, "Z",    noMark, plain;
+        /* Cmd-Shift-Z, handled in HandleKey (src/main.c). */
+        "Redo",                       noIcon, noKey,  noMark, plain;
         "-",                          noIcon, noKey,  noMark, plain;
         "Cut",                        noIcon, "X",    noMark, plain;
         "Copy",                       noIcon, "C",    noMark, plain;
@@ -166,7 +168,7 @@ resource 'WIND' (129, "About") {
 };
 
 resource 'WIND' (130, "Shortcuts") {
-    { 60, 60, 231, 420 },
+    { 60, 60, 247, 420 },
     dBoxProc,
     visible,
     noGoAway,

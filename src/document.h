@@ -10,6 +10,23 @@
 
 #define kMdScrollWidth 15
 
+/* Undo history: how many steps Edit > Undo can go back. */
+#define kUndoLevels 10
+
+/* One undoable change: `oldLen` bytes at offset `at` became `newLen`
+   bytes. Holds both, so it can be undone and then redone. */
+typedef struct
+{
+    Handle bytes;   /* the old bytes, then the new ones; NULL if neither */
+    short at;
+    short oldLen;
+    short newLen;
+    short selStart; /* selection before the change */
+    short selEnd;
+    LineEndKind oldLE;
+    LineEndKind newLE;
+} UndoStep;
+
 typedef struct DocState DocState;
 struct DocState
 {
@@ -28,12 +45,17 @@ struct DocState
     short dirtyLineEnd;
     long lastDirtyTick;
     short selAnchor;
-    Handle undoText; /* single snapshot, NULL = no undo */
-    short undoLen;
-    short undoSelStart;
+    /* Undo; see the Undo section of document.c. */
+    Handle undoBase;    /* the text as last recorded; NULL = no history */
+    short undoBaseLen;
+    short undoSelStart; /* selection before the action now under way */
     short undoSelEnd;
-    LineEndKind undoLE;
-    Boolean canUndo;
+    LineEndKind undoLE; /* line endings that go with undoBase */
+    Boolean undoArmed;  /* an action has started since undoBase was taken */
+    UndoStep undo[kUndoLevels]; /* oldest first */
+    short undoCount;
+    UndoStep redo[kUndoLevels]; /* steps undone, next to redo last */
+    short redoCount;
     Boolean inTypingRun;
 };
 
@@ -204,5 +226,6 @@ void DocBeforeTyping(DocState *doc);
 void DocBreakTypingRun(DocState *doc);
 void DocClearUndo(DocState *doc);
 void DocUndo(DocState *doc);
+void DocRedo(DocState *doc);
 
 #endif
