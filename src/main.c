@@ -803,8 +803,9 @@ static Boolean HandleReturnKey(DocState *doc)
         short lineStart, lineEnd;
         MdFindLineBounds(doc->te, pos, &lineStart, &lineEnd);
         TESetSelect(lineStart, lineEnd, doc->te);
+        /* Return on an empty item just ends the list: clear the marker
+           and leave the caret on the now-blank line, with no new line. */
         TEDelete(doc->te);
-        TEKey('\r', doc->te);
         DocMarkDirty(doc);
         DocMarkLineDirty(doc, (**doc->te).selStart);
         return true;
